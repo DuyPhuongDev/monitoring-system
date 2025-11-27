@@ -1,0 +1,9 @@
+gradio
+confluent-kafka
+plotly
+pandas
+threading
+protobuf==3.20.3
+grpcio==1.48.2
+grpcio-tools==1.48.2
+etcd3==0.12.0

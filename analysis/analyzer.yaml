@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analyzer
+  replicas: 3
+  selector:
+    matchLabels:
+      app: analyzer
+  template:
+    metadata:
+      labels:
+        app: analyzer
+    spec:
+      containers:
+        - name: analyzer-container
+          image: dphuongdev/analyzer:latest
+          ports:
+            - containerPort: 7860
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: analyzer
+spec:
+  selector:
+    app: analyzer
+  ports:
+    - protocol: TCP
+      port: 7860
+      targetPort: 7860
+  type: NodePort
+  nodePort: 30070

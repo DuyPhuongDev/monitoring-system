@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package monitor;
+
+// Dữ liệu monitoring: (time, hostname, metric, value)
+message MonitoringData {
+  string time = 1;
+  string hostname = 2;
+  string metric = 3;
+  double value = 4;
+}
+
+// Lệnh server gửi xuống client
+message CommandRequest {
+  string command_id = 1;               // ID để client trả lại khi hoàn thành
+  string command = 2;                  // tên lệnh: set_interval, enable_metric...
+  map<string, string> args = 3;        // tham số (tùy lệnh)
+}
+
+// Dữ liệu client gửi lên server
+message CommandResponse {
+  string hostname = 1;
+
+  // loại thông điệp: "metrics" hoặc "command_result"
+  string type = 2;
+
+  // Khi type = "metrics"
+  repeated MonitoringData metrics = 3;
+
+  // Khi type = "command_result"
+  string command_id = 4;
+  int32 exit_code = 5;
+  string output = 6;
+}
+
+// gRPC bidirectional streaming
+service MonitoringService {
+  rpc CommandStream(stream CommandResponse) returns (stream CommandRequest);
+}
+
