@@ -13,8 +13,7 @@ message MonitoringData {
 // Lệnh server gửi xuống client
 message CommandRequest {
   string command_id = 1;               // ID để client trả lại khi hoàn thành
-  string command = 2;                  // tên lệnh: set_interval, enable_metric...
-  map<string, string> args = 3;        // tham số (tùy lệnh)
+  string command = 2;                  // echo "asdcadl"
 }
 
 // Dữ liệu client gửi lên server

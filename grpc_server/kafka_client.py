@@ -62,25 +62,57 @@ class KafkaClient:
     def send_metrics(self, hostname, metrics_data):
         """
         Gửi metrics data lên Kafka
+        metrics_data: {
+            hostname: str,
+            metrics: List[{
+                time: int,
+                metric: str,
+                value: float
+            }]
+        }
         """
-        for metric in metrics_data:
-            message = {
-                'time': metric.time,
-                'hostname': metric.hostname,
-                'metric': metric.metric,
-                'value': metric.value
+        
+        # for metric in metrics_data:
+        #     message = {
+        #         'time': metric.time,
+        #         'hostname': metric.hostname,
+        #         'metric': metric.metric,
+        #         'value': metric.value
+        #     }
+            
+        #     # Serialize to JSON
+        #     msg_json = json.dumps(message)
+            
+        #     # Send to Kafka
+        #     self.producer.produce(
+        #         self.metrics_topic,
+        #         value=msg_json.encode('utf-8'),
+        #         key=hostname.encode('utf-8'),
+        #         callback=self._delivery_callback
+        #     )
+        
+        metrics_list = [
+            {
+                'time': m.time,
+                'metric': m.metric,
+                'value': m.value
             }
-            
-            # Serialize to JSON
-            msg_json = json.dumps(message)
-            
-            # Send to Kafka
-            self.producer.produce(
-                self.metrics_topic,
-                value=msg_json.encode('utf-8'),
-                key=hostname.encode('utf-8'),
-                callback=self._delivery_callback
-            )
+            for m in metrics_data
+        ]
+        message = {
+            'hostname': hostname,
+            'metrics': metrics_list
+        }
+        # Serialize to JSON
+        msg_json = json.dumps(message)
+        
+        # Send to Kafka
+        self.producer.produce(
+            self.metrics_topic,
+            value=msg_json.encode('utf-8'),
+            key=hostname.encode('utf-8'),
+            callback=self._delivery_callback
+        )
         
         # Trigger delivery
         self.producer.poll(0)

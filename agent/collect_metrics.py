@@ -67,5 +67,5 @@ def collect_metrics(metrics_to_collect):
         data["netin"] = get_netin_usage(network_interface)
     if "net out" in metrics_to_collect:
         data["netout"] = get_netout_usage(network_interface)
-
+        
     return now, data

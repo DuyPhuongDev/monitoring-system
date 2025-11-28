@@ -89,6 +89,7 @@ def metrics_sender(outgoing_queue: Queue, stop_event: threading.Event):
                 break
             time.sleep(1)
 
+
 def outgoing_generator(outgoing_queue: Queue, stop_event: threading.Event):
     """
     Generator được truyền vào stub.CommandStream(...)
