@@ -101,12 +101,24 @@ def kafka_consumer_thread():
                     print(f"[Consumer] Error: {msg.error()}")
                 continue
             
-            # Parse metric
+            # Parse metrics data
             data = json.loads(msg.value().decode('utf-8'))
+            
+            # Validate message format
+            if 'hostname' not in data:
+                print(f"[Consumer] Invalid message: missing 'hostname' field")
+                continue
+            
+            if 'metrics' not in data:
+                print(f"[Consumer] Invalid message: missing 'metrics' field from {data.get('hostname', 'unknown')}")
+                continue
+            
             hostname = data['hostname']
-            metric = data['metric']
-            value = data['value']
-            timestamp = data['time']
+            metrics_list = data['metrics']  # List of {time, metric, value}
+            
+            if not isinstance(metrics_list, list):
+                print(f"[Consumer] Invalid message: 'metrics' is not a list from {hostname}")
+                continue
             
             # Update node status
             with state.nodes_lock:
@@ -120,13 +132,31 @@ def kafka_consumer_thread():
                 node = state.nodes[hostname]
                 node['alive'] = True
                 node['last_seen'] = time.time()
-                node['metrics'][metric] = value
-            
-            # Update metrics history
-            state.metrics_history[hostname][metric].append({
-                'time': timestamp,
-                'value': value
-            })
+                
+                # Process từng metric trong list
+                for metric_data in metrics_list:
+                    try:
+                        metric_name = metric_data['metric']
+                        metric_value = metric_data['value']
+                        metric_time_str = metric_data['time']  # "2025-11-27 14:25:44"
+                        
+                        # Update current metrics
+                        node['metrics'][metric_name] = metric_value
+                        
+                        # Parse time string to datetime for chart
+                        try:
+                            metric_time = datetime.strptime(metric_time_str, "%Y-%m-%d %H:%M:%S")
+                        except:
+                            metric_time = datetime.now()
+                        
+                        # Update metrics history
+                        state.metrics_history[hostname][metric_name].append({
+                            'time': metric_time,
+                            'value': metric_value
+                        })
+                    except KeyError as e:
+                        print(f"[Consumer] Invalid metric data from {hostname}: missing field {e}")
+                        continue
         
         except json.JSONDecodeError:
             continue
@@ -135,7 +165,6 @@ def kafka_consumer_thread():
             time.sleep(1)
     
     print("[Dashboard] Consumer thread stopped")
-
 
 def command_results_consumer_thread():
     """Background thread để consume command results từ Kafka"""
@@ -177,24 +206,6 @@ def command_results_consumer_thread():
     
     print("[Dashboard] Command results consumer thread stopped")
 
-
-def check_node_alive_thread():
-    """Thread để check nodes timeout (>15s không có metrics = dead)"""
-    print("[Dashboard] Alive checker thread started")
-    
-    while state.running:
-        current_time = time.time()
-        
-        with state.nodes_lock:
-            for hostname, node in state.nodes.items():
-                if current_time - node['last_seen'] > 15:
-                    node['alive'] = False
-        
-        time.sleep(5)
-    
-    print("[Dashboard] Alive checker thread stopped")
-
-
 # ========== ETCD SETUP ==========
 def setup_etcd(etcd_host=None, etcd_port=None):
     """Setup etcd client"""
@@ -214,39 +225,33 @@ def setup_etcd(etcd_host=None, etcd_port=None):
 
 
 # ========== ETCD HEARTBEAT WATCH ==========
-def watch_heartbeat_thread():
-    """Background thread để watch heartbeat từ etcd và update node status"""
-    print("[Dashboard] Heartbeat watch thread started")
-    
-    if not state.etcd_client:
-        print("[Dashboard] etcd client not available, heartbeat watch disabled")
-        return
-    
-    while state.running:
-        try:
-            # Watch tất cả keys với prefix NODE_HEARTBEAT_PREFIX
-            watch_iterator, cancel = state.etcd_client.watch_prefix(NODE_HEARTBEAT_PREFIX)
-            
-            for event in watch_iterator:
-                if not state.running:
-                    cancel()
-                    break
+def on_heartbeat_event(watch_response):
+    """Callback function xử lý heartbeat events từ etcd"""
+    try:
+        # WatchResponse có thể chứa nhiều events
+        if not hasattr(watch_response, 'events'):
+            return
+        
+        for event in watch_response.events:
+            try:
+                # Extract hostname từ key: /monitor/heartbeat/{hostname}
+                key = event.key.decode('utf-8') if isinstance(event.key, bytes) else str(event.key)
                 
-                try:
-                    # Extract hostname từ key: /monitor/heartbeat/{hostname}
-                    key = event.key.decode('utf-8') if isinstance(event.key, bytes) else event.key
+                if not key.startswith(NODE_HEARTBEAT_PREFIX):
+                    continue
+                
+                hostname = key.split('/')[-1]
+                
+                if not hostname:
+                    continue
+                
+                current_time = time.time()
+                
+                # Xử lý theo loại event
+                if isinstance(event, etcd3.events.PutEvent):
+                    # Node gửi heartbeat -> alive
+                    value = event.value.decode('utf-8') if event.value else ""
                     
-                    if not key.startswith(NODE_HEARTBEAT_PREFIX):
-                        continue
-                    
-                    hostname = key.replace(NODE_HEARTBEAT_PREFIX, '').strip('/')
-                    
-                    if not hostname:
-                        continue
-                    
-                    current_time = time.time()
-                    
-                    # Update node status
                     with state.nodes_lock:
                         if hostname not in state.nodes:
                             state.nodes[hostname] = {
@@ -257,95 +262,99 @@ def watch_heartbeat_thread():
                             }
                         
                         node = state.nodes[hostname]
-                        
-                        # Nếu có value trong event, parse timestamp từ heartbeat
-                        if event.value:
-                            try:
-                                heartbeat_data = json.loads(event.value.decode('utf-8'))
-                                # Có thể có timestamp trong heartbeat data
-                                if 'timestamp' in heartbeat_data:
-                                    node['last_heartbeat'] = heartbeat_data['timestamp']
-                                else:
-                                    node['last_heartbeat'] = current_time
-                            except:
-                                node['last_heartbeat'] = current_time
-                        else:
-                            node['last_heartbeat'] = current_time
-                        
                         node['alive'] = True
                         node['last_seen'] = current_time
+                        node['last_heartbeat'] = current_time
                         
-                        print(f"[Heartbeat] Node {hostname} is alive (heartbeat updated)")
+                        print(f"[+] Node {hostname} alive -> {value}")
                 
-                except Exception as e:
-                    print(f"[Heartbeat] Error processing event: {e}")
-                    continue
+                elif isinstance(event, etcd3.events.DeleteEvent):
+                    # Key bị xóa -> xóa node hoàn toàn
+                    with state.nodes_lock:
+                        if hostname in state.nodes:
+                            del state.nodes[hostname]
+                            print(f"[-] Node {hostname} removed from tracking (key deleted)")
+                    
+                    # Xóa metrics history
+                    if hostname in state.metrics_history:
+                        del state.metrics_history[hostname]
+                    
+                    # Xóa config cache
+                    with state.config_lock:
+                        if hostname in state.node_configs:
+                            del state.node_configs[hostname]
+            
+            except Exception as e:
+                print(f"[Heartbeat] Error processing single event: {e}")
+                continue
+    
+    except Exception as e:
+        print(f"[Heartbeat] Error processing watch response: {e}")
+
+
+def watch_heartbeat_thread():
+    """Background thread để watch heartbeat từ etcd và update node status"""
+    print("[Dashboard] Heartbeat watch thread started")
+    
+    if not state.etcd_client:
+        print("[Dashboard] etcd client not available, heartbeat watch disabled")
+        return
+    
+    try:
+        # Sử dụng add_watch_prefix_callback để đăng ký callback
+        watch_id = state.etcd_client.add_watch_prefix_callback(
+            NODE_HEARTBEAT_PREFIX, 
+            on_heartbeat_event
+        )
         
-        except Exception as e:
-            print(f"[Heartbeat] Watch error: {e}")
-            time.sleep(2)  # Retry after 2 seconds
+        print(f"[Dashboard] Heartbeat watch registered with ID: {watch_id}")
+        
+        # Keep thread alive để callback hoạt động
+        while state.running:
+            time.sleep(1)
+        
+        # Cancel watch khi dừng
+        state.etcd_client.cancel_watch(watch_id)
+        print("[Dashboard] Heartbeat watch cancelled")
+    
+    except Exception as e:
+        print(f"[Heartbeat] Watch setup error: {e}")
     
     print("[Dashboard] Heartbeat watch thread stopped")
 
 
 def check_node_alive_from_heartbeat():
-    """Check node alive/dead dựa trên heartbeat timeout từ etcd"""
-    if not state.etcd_client:
-        return
-    
+    """Check node timeout và xóa khỏi tracking"""
     current_time = time.time()
-    heartbeat_timeout = 15  # 15 giây không có heartbeat = dead
+    heartbeat_timeout = 15  # 15 giây không có heartbeat = xóa node
+    
+    # Tạo list các nodes cần xóa (không thể xóa trong lúc iterate)
+    nodes_to_remove = []
     
     with state.nodes_lock:
-        # Lấy tất cả heartbeat keys từ etcd
-        try:
-            all_keys = state.etcd_client.get_prefix(NODE_HEARTBEAT_PREFIX)
-            
-            # Tạo set các hostnames có heartbeat trong etcd
-            etcd_alive_nodes = set()
-            for value, metadata in all_keys:
-                if metadata:
-                    key = metadata.key.decode('utf-8') if isinstance(metadata.key, bytes) else metadata.key
-                    hostname = key.replace(NODE_HEARTBEAT_PREFIX, '').strip('/')
-                    if hostname:
-                        etcd_alive_nodes.add(hostname)
-                        
-                        # Parse timestamp từ heartbeat value nếu có
-                        heartbeat_timestamp = current_time
-                        if value:
-                            try:
-                                heartbeat_data = json.loads(value.decode('utf-8'))
-                                if 'timestamp' in heartbeat_data:
-                                    heartbeat_timestamp = heartbeat_data['timestamp']
-                            except:
-                                pass
-                        
-                        # Update node nếu có trong state
-                        if hostname in state.nodes:
-                            state.nodes[hostname]['alive'] = True
-                            state.nodes[hostname]['last_heartbeat'] = heartbeat_timestamp
-                            state.nodes[hostname]['last_seen'] = current_time
-                        else:
-                            # Thêm node mới nếu chưa có
-                            state.nodes[hostname] = {
-                                'alive': True,
-                                'last_seen': current_time,
-                                'last_heartbeat': heartbeat_timestamp,
-                                'metrics': {}
-                            }
-            
-            # Check timeout cho các nodes đã biết
-            for hostname, node in state.nodes.items():
-                if hostname not in etcd_alive_nodes:
-                    # Node không có trong etcd heartbeat = dead
-                    node['alive'] = False
-                elif 'last_heartbeat' in node:
-                    # Check timeout
-                    if current_time - node['last_heartbeat'] > heartbeat_timeout:
-                        node['alive'] = False
+        for hostname, node in state.nodes.items():
+            if 'last_heartbeat' in node:
+                if current_time - node['last_heartbeat'] > heartbeat_timeout:
+                    nodes_to_remove.append(hostname)
+    
+    # Xóa các nodes timeout
+    if nodes_to_remove:
+        with state.nodes_lock:
+            for hostname in nodes_to_remove:
+                if hostname in state.nodes:
+                    del state.nodes[hostname]
+                    print(f"[Heartbeat] Node {hostname} removed (timeout after {heartbeat_timeout}s)")
         
-        except Exception as e:
-            print(f"[Heartbeat] Error checking heartbeat: {e}")
+        # Xóa metrics history
+        for hostname in nodes_to_remove:
+            if hostname in state.metrics_history:
+                del state.metrics_history[hostname]
+        
+        # Xóa config cache
+        with state.config_lock:
+            for hostname in nodes_to_remove:
+                if hostname in state.node_configs:
+                    del state.node_configs[hostname]
 
 
 def check_node_alive_thread():
@@ -400,14 +409,13 @@ def send_command_to_kafka(hostname, command):
 def get_alive_nodes_display():
     """Hiển thị các nodes alive dạng hình tròn màu xanh"""
     with state.nodes_lock:
-        alive_nodes = [hostname for hostname, node in state.nodes.items() if node['alive']]
-        
-        if not alive_nodes:
-            return "<div style='text-align: center; padding: 20px; color: #95a5a6;'>⏳ Chưa có nodes alive nào</div>"
+        # Tất cả nodes trong dict đều alive (dead nodes đã bị xóa)
+        if not state.nodes:
+            return "<div style='text-align: center; padding: 20px; color: #95a5a6;'>⏳ Chưa có nodes nào</div>"
         
         html = "<div style='display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; padding: 20px;'>"
         
-        for hostname in sorted(alive_nodes):
+        for hostname in sorted(state.nodes.keys()):
             node = state.nodes[hostname]
             last_seen = time.time() - node['last_seen']
             
@@ -451,18 +459,16 @@ def get_selected_node_metrics(hostname):
     
     with state.nodes_lock:
         if hostname not in state.nodes:
-            return f"❌ Node '{hostname}' không tồn tại", gr.update(choices=[], value=None)
+            return f"❌ Node '{hostname}' không còn tồn tại (đã bị xóa)", gr.update(choices=[], value=None)
         
         node = state.nodes[hostname]
-        status_icon = "🟢" if node['alive'] else "🔴"
-        status_text = "ALIVE" if node['alive'] else "DEAD"
         last_seen = time.time() - node['last_seen']
         
-        # Tạo HTML hiển thị metrics
+        # Tạo HTML hiển thị metrics (tất cả nodes đều alive)
         html = f"""
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; padding: 15px;">
-            <h3 style="color: {'#27ae60' if node['alive'] else '#e74c3c'}; margin-top: 0;">
-                {status_icon} {hostname} - {status_text}
+            <h3 style="color: #27ae60; margin-top: 0;">
+                🟢 {hostname} - ALIVE
             </h3>
             <p style="color: #7f8c8d; font-size: 12px;">Last seen: {last_seen:.1f}s ago</p>
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-top: 15px;">
@@ -503,34 +509,24 @@ def get_all_metrics_display():
     """Lấy tất cả metrics real-time để hiển thị"""
     with state.nodes_lock:
         if not state.nodes:
-            return "⏳ Đang chờ dữ liệu từ Kafka...", "📊 Chưa có nodes nào được phát hiện"
+            return "⏳ Đang chờ dữ liệu từ Kafka...", "📊 Chưa có nodes nào"
         
         # Tạo HTML table để hiển thị metrics
         html_content = """
         <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; padding: 10px;">
         """
         
-        alive_count = 0
-        dead_count = 0
-        
         for hostname, node in sorted(state.nodes.items()):
-            status_icon = "🟢" if node['alive'] else "🔴"
-            status_text = "ALIVE" if node['alive'] else "DEAD"
             last_seen = time.time() - node['last_seen']
             
-            if node['alive']:
-                alive_count += 1
-            else:
-                dead_count += 1
-            
             html_content += f"""
-            <div style="border: 2px solid {'#27ae60' if node['alive'] else '#e74c3c'}; 
+            <div style="border: 2px solid #27ae60; 
                         border-radius: 10px; 
                         padding: 15px; 
                         margin-bottom: 20px; 
-                        background: {'#ecf0f1' if node['alive'] else '#fadbd8'};">
-                <h3 style="margin-top: 0; color: {'#27ae60' if node['alive'] else '#e74c3c'};">
-                    {status_icon} {hostname} - {status_text}
+                        background: #ecf0f1;">
+                <h3 style="margin-top: 0; color: #27ae60;">
+                    🟢 {hostname} - ALIVE
                 </h3>
                 <p style="color: #7f8c8d; font-size: 12px;">Last seen: {last_seen:.1f}s ago</p>
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-top: 10px;">
@@ -565,7 +561,7 @@ def get_all_metrics_display():
         
         # Summary text với timestamp
         current_time = datetime.now().strftime("%H:%M:%S")
-        summary_text = f"🟢 Alive: {alive_count} | 🔴 Dead: {dead_count} | 📈 Total Nodes: {len(state.nodes)} | 🕐 Last Update: {current_time}"
+        summary_text = f"🟢 Active Nodes: {len(state.nodes)} | 🕐 Last Update: {current_time}"
         
         return html_content, summary_text
 
@@ -584,16 +580,13 @@ def get_node_details(hostname):
     
     with state.nodes_lock:
         if hostname not in state.nodes:
-            return f"Node '{hostname}' not found"
+            return f"Node '{hostname}' not found (removed)"
         
         node = state.nodes[hostname]
-        
-        status_icon = "🟢" if node['alive'] else "🔴"
-        status_text = "ALIVE" if node['alive'] else "DEAD"
         last_seen = time.time() - node['last_seen']
         
-        details = f"## {status_icon} Node: {hostname}\n\n"
-        details += f"**Status:** {status_text}\n\n"
+        details = f"## 🟢 Node: {hostname}\n\n"
+        details += f"**Status:** ALIVE\n\n"
         details += f"**Last Seen:** {last_seen:.1f}s ago\n\n"
         details += f"### Current Metrics:\n\n"
         
@@ -645,7 +638,11 @@ def create_metric_chart(hostname, metric_name):
         yaxis_title="Value",
         hovermode='x unified',
         template='plotly_white',
-        height=400
+        height=400,
+        xaxis=dict(
+            tickformat="%H:%M:%S",  # Format: 14:25:44
+            tickangle=-45
+        )
     )
     
     return fig
@@ -842,7 +839,7 @@ def create_dashboard():
             language="json",
             value=json.dumps({
                 "interval": 10,
-                "metrics": ["cpu", "memory", "disk read", "disk write", "net in", "net out"],
+                "metrics": ["cpu", "ram", "read", "write", "netin", "netout"],
                 "plugins": ["plugins.dedup_plugin.DedupPlugin"]
             }, indent=2),
             lines=10
