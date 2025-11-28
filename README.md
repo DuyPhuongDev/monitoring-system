@@ -1,15 +1,12 @@
 ### Python Dependencies
 
 - Python 3.9+
-- See `requirements.txt` for full list
 
 ---
 
-## 🚀 Cài đặt / Installation
+## Cài đặt
 
-### Bước 1: Cài đặt Dependencies / Step 1: Install Dependencies
-
-#### On Ubuntu/Debian:
+### Bước 1: Cài đặt Dependencies
 
 ```bash
 # Cài đặt system tools
@@ -22,24 +19,24 @@ pip install -r requirements.txt
 
 ### Bước 2: Cấu hình
 
-#### Cấu hình etcd và Kafka / Configure etcd and Kafka
+#### Cấu hình etcd và Kafka
 
 Cập nhật các địa chỉ etcd và Kafka trong các file sau:
 
-**For Agent** - `agent/etcd_client.py`:
+**Agent** - `agent/etcd_client.py`:
 
 ```python
 ETCD_HOST = 'etcd-0.etcd-service.etcd.svc.cluster.local'  # Thay bằng địa chỉ etcd của bạn
 ETCD_PORT = 2379
 ```
 
-**For gRPC Server** - `grpc_server/grpc_server.py`:
+**gRPC Server** - `grpc_server/grpc_server.py`:
 
 ```python
 KAFKA_BOOTSTRAP = "kafka-0.kafka-service.kafka.svc.cluster.local:9092"  # Thay bằng địa chỉ Kafka của bạn
 ```
 
-**For Dashboard** - `analysis/analyzer.py`:
+**Dashboard** - `analysis/analyzer.py`:
 
 ```python
 ETCD_HOST = "etcd-0.etcd-service.etcd.svc.cluster.local"  # Thay bằng địa chỉ etcd của bạn
@@ -57,11 +54,9 @@ network_interface = "eth0"  # Thay bằng tên interface của bạn (eth0, ens3
 
 ---
 
-## 🏃 Chạy hệ thống / Running the System
+## Chạy hệ thống / Running the System
 
-### Phương án 1: Chạy Local (Development) / Option 1: Local Development
-
-#### 1️⃣ Compile Protocol Buffers
+#### 1. Compile Protocol Buffers
 
 **For Agent:**
 
@@ -77,14 +72,14 @@ cd grpc_server/
 python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. monitor.proto
 ```
 
-#### 2️⃣ Start gRPC Server
+#### 2. Start gRPC Server
 
 ```bash
 cd grpc_server/
 python grpc_server.py --port 50051
 ```
 
-#### 3️⃣ Start Agent(s)
+#### 3. Start Agent(s)
 
 Chạy trên mỗi node cần giám sát:
 
@@ -93,7 +88,12 @@ cd agent/
 python client.py --host localhost --port 50051
 ```
 
-#### 4️⃣ Start Dashboard
+**Arguments:**
+
+- `--port`: gRPC server port (default: 50051)
+- `--host`: gRPC server host (default: localhost)
+
+#### 4. Start Dashboard
 
 ```bash
 cd analysis/
